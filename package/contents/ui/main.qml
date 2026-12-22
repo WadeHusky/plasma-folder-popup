@@ -118,11 +118,29 @@ PlasmoidItem {
     function normalizedLocation(urlValue) {
         var resolved = String(folderModel.resolve(String(urlValue || "")))
         var clean = resolved.split(/[?#]/)[0]
-        var match = /^([a-z][a-z0-9+.-]*:)(?:\\/\\/([^/]*))?(.*)$/i.exec(clean)
+        var scheme = ""
+        var authority = ""
+        var path = clean
 
-        var scheme = match ? match[1].toLowerCase() : ""
-        var authority = match && match[2] ? match[2].toLowerCase() : ""
-        var path = match ? (match[3] || "/") : clean
+        var schemeEnd = clean.indexOf(":")
+        if (schemeEnd > 0) {
+            scheme = clean.substring(0, schemeEnd).toLowerCase()
+            var remainder = clean.substring(schemeEnd + 1)
+
+            if (remainder.indexOf("//") === 0) {
+                var authorityAndPath = remainder.substring(2)
+                var pathStart = authorityAndPath.indexOf("/")
+                if (pathStart >= 0) {
+                    authority = authorityAndPath.substring(0, pathStart).toLowerCase()
+                    path = authorityAndPath.substring(pathStart)
+                } else {
+                    authority = authorityAndPath.toLowerCase()
+                    path = "/"
+                }
+            } else {
+                path = remainder || "/"
+            }
+        }
 
         try {
             path = decodeURIComponent(path)
