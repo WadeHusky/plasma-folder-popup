@@ -169,6 +169,24 @@ PlasmoidItem {
         folderModel.up()
     }
 
+    function openItem(row, isDirectory, fileUrl) {
+        if (row < 0 || row >= panelItemCount) {
+            return
+        }
+
+        if (isDirectory) {
+            // FolderModel handles regular directories and .desktop links to folders.
+            folderModel.cd(row)
+            clearFileSelection()
+            return
+        }
+
+        if (!launchDesktopEntry(fileUrl)) {
+            // Keep KDE/KIO handling for regular files and non-local URLs.
+            folderModel.run(row)
+        }
+    }
+
     function openCurrentFolder() {
         if (folderModel.url && String(folderModel.url).length > 0) {
             Qt.openUrlExternally(folderModel.url)
@@ -927,15 +945,15 @@ PlasmoidItem {
                     }
 
                     Keys.onReturnPressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onEnterPressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onSpacePressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onEscapePressed: event => {
@@ -980,26 +998,30 @@ PlasmoidItem {
                         }
                     }
 
+                    // TapHandler keeps left-click gestures separate from the
+                    // right-click context menu and from GridView's selection model.
+                    TapHandler {
+                        acceptedButtons: Qt.LeftButton
+                        onSingleTapped: (eventPoint, button) => {
+                            if (button === Qt.LeftButton) {
+                                root.selectFile(fileDelegate.index)
+                            }
+                        }
+                        onDoubleTapped: (eventPoint, button) => {
+                            if (button === Qt.LeftButton) {
+                                root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
+                            }
+                        }
+                    }
+
                     MouseArea {
                         id: itemMouse
                         anchors.fill: parent
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        acceptedButtons: Qt.RightButton
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         QQC2.ToolTip.visible: containsMouse
                         QQC2.ToolTip.text: fileDelegate.itemLabel
-
-                        onClicked: mouse => {
-                            if (mouse.button === Qt.LeftButton) {
-                                root.selectFile(fileDelegate.index)
-                            }
-                        }
-
-                        onDoubleClicked: mouse => {
-                            if (mouse.button === Qt.LeftButton) {
-                                root.openItem(fileDelegate.index, fileDelegate.url)
-                            }
-                        }
 
                         // Use FolderModel's native KDE/KIO file context menu.
                         // Preserve an existing multi-selection when right-clicking
