@@ -890,8 +890,10 @@ PlasmoidItem {
                 TapHandler {
                     acceptedButtons: Qt.LeftButton
                     onTapped: eventPoint => {
-                        var row = fileGrid.indexAt(eventPoint.position.x + fileGrid.contentX,
-                                                   eventPoint.position.y + fileGrid.contentY)
+                        var contentPoint = fileGrid.mapToItem(fileGrid.contentItem,
+                                                               eventPoint.position.x,
+                                                               eventPoint.position.y)
+                        var row = fileGrid.indexAt(contentPoint.x, contentPoint.y)
                         if (row < 0) {
                             root.clearFileSelection()
                             fileGrid.forceActiveFocus()
