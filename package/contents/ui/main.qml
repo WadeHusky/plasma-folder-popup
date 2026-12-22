@@ -188,15 +188,6 @@ PlasmoidItem {
         fileGrid.forceActiveFocus()
     }
 
-    function openItem(row, isDirectory, fileUrl) {
-        if (isDirectory) {
-            enterFolder(row)
-        } else if (!launchDesktopEntry(fileUrl)) {
-            // Keep KDE/KIO handling for regular files and non-local URLs.
-            folderModel.run(row)
-        }
-    }
-
     function localPathForUrl(fileUrl) {
         if (!fileUrl) {
             return ""
@@ -279,16 +270,6 @@ PlasmoidItem {
         }
 
         desktopLauncher.disconnectSource(command)
-    }
-
-    function cachedDesktopEntryName(localPath) {
-        for (var i = 0; i < desktopEntryNameCache.length; ++i) {
-            var entry = desktopEntryNameCache[i]
-            if (entry.path === localPath) {
-                return entry.name
-            }
-        }
-        return ""
     }
 
     function startNextDesktopNameRequest() {
