@@ -352,7 +352,9 @@ PlasmoidItem {
 
         var localPath = activeDesktopNamePath
         var name = Number(result["exit code"]) === 0
-                   ? String(result.stdout || "").replace(/[\\r\\n]+$/, "")
+                   ? String(result.stdout || "")
+                         .replace(String.fromCharCode(13), "")
+                         .replace(String.fromCharCode(10), "")
                    : ""
         var nextCache = []
         for (var i = 0; i < desktopEntryNameCache.length; ++i) {
