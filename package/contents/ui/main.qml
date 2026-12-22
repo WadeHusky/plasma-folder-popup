@@ -152,9 +152,11 @@ PlasmoidItem {
     }
 
     function clearFileSelection() {
-        suppressGridSelectionSync = true
-        fileGrid.currentIndex = -1
-        suppressGridSelectionSync = false
+        if (fileGrid) {
+            suppressGridSelectionSync = true
+            fileGrid.currentIndex = -1
+            suppressGridSelectionSync = false
+        }
         folderModel.clearSelection()
     }
 
