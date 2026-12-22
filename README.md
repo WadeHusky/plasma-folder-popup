@@ -17,7 +17,7 @@
 ### Popup panel
 
 - A grid of files and folders with native KDE icons.
-- Single-click selection and double-click activation for files, folders, and launchers.
+- Single-click selection and double-click activation for files, folders, and launchers, using Qt's native tap/double-tap recognition.
 - Keyboard navigation with the arrow keys; Tab moves focus through the popup and into the grid, Enter and Space activate the selected item, and Escape clears selection.
 - Item names with wrapping and length limits.
 - Navigation into subfolders and back to the previous folder.

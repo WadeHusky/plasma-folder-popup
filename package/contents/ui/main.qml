@@ -120,12 +120,27 @@ PlasmoidItem {
         }
     }
 
-    function enterFolder(row) {
-        clearFileSelection()
+    function openItem(row, fileUrl) {
+        if (row < 0 || row >= panelItemCount) {
+            return
+        }
+
+        var previousUrl = String(folderModel.url)
         var nextStack = pathStack.slice(0)
-        nextStack.push(folderModel.url)
-        pathStack = nextStack
+        nextStack.push(previousUrl)
+
+        // cd() is a no-op for regular files and enters directories, including
+        // desktop links whose IsDirRole is supplied asynchronously by FolderModel.
         folderModel.cd(row)
+        if (String(folderModel.url) !== previousUrl) {
+            pathStack = nextStack
+            return
+        }
+
+        if (!launchDesktopEntry(fileUrl)) {
+            // Keep KDE/KIO handling for regular files and non-local URLs.
+            folderModel.run(row)
+        }
     }
 
     function goBack() {
@@ -219,7 +234,11 @@ PlasmoidItem {
 
         // GIO launches the selected desktop entry directly, without KIO's
         // Open/Execute confirmation dialog.
+        // The executable DataSource closes its capture pipes when this
+        // command exits. Do not pass those short-lived descriptors to the GUI
+        // application launched by GIO (Discord and Electron apps log to them).
         var command = "/usr/bin/gio launch " + shellQuote(localPath)
+                     + " </dev/null >/dev/null 2>&1"
         for (var i = 0; i < desktopLaunchRequests.length; ++i) {
             if (desktopLaunchRequests[i].command === command) {
                 return true
@@ -287,7 +306,16 @@ PlasmoidItem {
         desktopEntryReader.connectSource(request.command)
     }
 
-    function requestDesktopEntryName(fileUrl, forceRefresh) {
+    function hasCachedDesktopEntryName(localPath) {
+        for (var i = 0; i < desktopEntryNameCache.length; ++i) {
+            if (desktopEntryNameCache[i].path === localPath) {
+                return true
+            }
+        }
+        return false
+    }
+
+    function requestDesktopEntryName(fileUrl) {
         var localPath = localPathForUrl(fileUrl)
         if (!localPath || localPath.charAt(0) !== "/" || !/\.desktop$/i.test(localPath)) {
             return
@@ -305,18 +333,8 @@ PlasmoidItem {
             }
         }
 
-        if (!forceRefresh && cachedDesktopEntryName(localPath).length > 0) {
+        if (hasCachedDesktopEntryName(localPath)) {
             return
-        }
-
-        if (forceRefresh) {
-            var retainedCache = []
-            for (var cacheIndex = 0; cacheIndex < desktopEntryNameCache.length; ++cacheIndex) {
-                if (desktopEntryNameCache[cacheIndex].path !== localPath) {
-                    retainedCache.push(desktopEntryNameCache[cacheIndex])
-                }
-            }
-            desktopEntryNameCache = retainedCache
         }
 
         // kreadconfig6 reads the [Desktop Entry] group and resolves the
@@ -345,18 +363,20 @@ PlasmoidItem {
 
         // A folder change invalidates queued requests. An already-running
         // process is allowed to finish, but its stale result is never cached.
-        if (requestGeneration === desktopNameGeneration && Number(result["exit code"]) === 0) {
-            var name = String(result.stdout || "").replace(/[\r\n]+$/, "")
-            if (name.length > 0) {
-                var nextCache = []
-                for (var cacheIndex = 0; cacheIndex < desktopEntryNameCache.length; ++cacheIndex) {
-                    if (desktopEntryNameCache[cacheIndex].path !== localPath) {
-                        nextCache.push(desktopEntryNameCache[cacheIndex])
-                    }
+        // Cache an empty name on failure too: itemDisplayName() can then use
+        // the filename fallback instead of keeping the item blank forever.
+        if (requestGeneration === desktopNameGeneration) {
+            var name = Number(result["exit code"]) === 0
+                       ? String(result.stdout || "").replace(/[\r\n]+$/, "")
+                       : ""
+            var nextCache = []
+            for (var cacheIndex = 0; cacheIndex < desktopEntryNameCache.length; ++cacheIndex) {
+                if (desktopEntryNameCache[cacheIndex].path !== localPath) {
+                    nextCache.push(desktopEntryNameCache[cacheIndex])
                 }
-                nextCache.push({ path: localPath, name: name })
-                desktopEntryNameCache = nextCache
             }
+            nextCache.push({ path: localPath, name: name })
+            desktopEntryNameCache = nextCache
         }
 
         activeDesktopNameCommand = ""
@@ -370,11 +390,17 @@ PlasmoidItem {
 
     function itemDisplayName(fileUrl, fallbackName) {
         var localPath = localPathForUrl(fileUrl)
-        if (localPath.length > 0) {
-            var cachedName = cachedDesktopEntryName(localPath)
-            if (cachedName.length > 0) {
-                return cachedName
+        if (localPath.length > 0 && /\.desktop$/i.test(localPath)) {
+            for (var i = 0; i < desktopEntryNameCache.length; ++i) {
+                var entry = desktopEntryNameCache[i]
+                if (entry.path === localPath) {
+                    return entry.name.length > 0 ? entry.name : fallbackName
+                }
             }
+
+            // Do not briefly expose "discord.desktop" (or a similar filename)
+            // while its human-readable [Desktop Entry] Name is being read.
+            return ""
         }
         return fallbackName
     }
@@ -926,15 +952,15 @@ PlasmoidItem {
                     Component.onCompleted: root.requestDesktopEntryName(url, false)
 
                     Keys.onReturnPressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onEnterPressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onSpacePressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onEscapePressed: event => {
@@ -948,7 +974,7 @@ PlasmoidItem {
                             if (topLeft && bottomRight
                                 && fileDelegate.index >= topLeft.row
                                 && fileDelegate.index <= bottomRight.row) {
-                                root.requestDesktopEntryName(fileDelegate.url, true)
+                                root.requestDesktopEntryName(fileDelegate.url)
                             }
                         }
                     }
@@ -990,22 +1016,37 @@ PlasmoidItem {
                         }
                     }
 
+                    // TapHandler observes left clicks without taking the
+                    // exclusive mouse grab from GridView. A normal click selects;
+                    // a second click activates the row using Qt's native timing.
+                    TapHandler {
+                        acceptedButtons: Qt.LeftButton
+                        onSingleTapped: (eventPoint, button) => {
+                            if (button === Qt.LeftButton) {
+                                root.selectFile(fileDelegate.index)
+                            }
+                        }
+                        onDoubleTapped: (eventPoint, button) => {
+                            if (button === Qt.LeftButton) {
+                                root.openItem(fileDelegate.index, fileDelegate.url)
+                            }
+                        }
+                    }
+
                     MouseArea {
                         id: itemMouse
                         anchors.fill: parent
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        acceptedButtons: Qt.RightButton
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         QQC2.ToolTip.visible: containsMouse
                         QQC2.ToolTip.text: fileDelegate.itemLabel
 
-                        // A single left-click only selects the item. A
-                        // double-click activates it; right-click keeps the
-                        // native context menu and any existing multi-selection.
+                        // Use FolderModel's native KDE/KIO file context menu.
+                        // Preserve an existing multi-selection when right-clicking
+                        // an item that is already selected.
                         onPressed: mouse => {
-                            if (mouse.button === Qt.LeftButton) {
-                                root.selectFile(fileDelegate.index)
-                            } else if (mouse.button === Qt.RightButton) {
+                            if (mouse.button === Qt.RightButton) {
                                 if (!folderModel.isSelected(fileDelegate.index)) {
                                     folderModel.clearSelection()
                                     folderModel.setSelected(fileDelegate.index)
@@ -1018,12 +1059,6 @@ PlasmoidItem {
                                 root.renameInitialName = root.physicalNameForUrl(fileDelegate.url, fileDelegate.display)
                                 folderModel.openContextMenu(fileDelegate, mouse.modifiers)
                                 mouse.accepted = true
-                            }
-                        }
-
-                        onDoubleClicked: mouse => {
-                            if (mouse.button === Qt.LeftButton) {
-                                root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                             }
                         }
                     }
