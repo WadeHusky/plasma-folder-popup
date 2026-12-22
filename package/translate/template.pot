@@ -133,9 +133,6 @@ msgstr ""
 msgid "Show item labels"
 msgstr ""
 
-msgid "Showing %1 of %2 items"
-msgstr ""
-
 msgid "Size"
 msgstr ""
 

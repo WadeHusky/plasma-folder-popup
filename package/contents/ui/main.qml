@@ -26,23 +26,16 @@ PlasmoidItem {
     property int maxItems: Math.max(1, Math.min(500, Math.round(Number(plasmoid.configuration.maxItems) || 64)))
 
     // The expanded popup sizes itself to the visible grid. Keep at least two
-    // cells horizontally so the header controls and item counter remain usable
-    // even when the folder contains only one item. Larger folders use up to
-    // four columns; empty/loading states keep a three-cell width.
+    // cells horizontally so the header controls remain usable even when the
+    // folder contains only one item. Larger folders use up to four columns;
+    // empty/loading states keep a three-cell width.
     property int panelItemCount: Math.max(0, Math.min(folderCountModel.count, maxItems))
     property int gridColumns: panelItemCount > 0 ? Math.max(2, Math.min(4, panelItemCount)) : 3
     property int gridRows: panelItemCount > 0 ? Math.ceil(panelItemCount / gridColumns) : 2
     property int popupPadding: Kirigami.Units.smallSpacing
     property int popupSpacing: Kirigami.Units.smallSpacing
     property int popupHeaderHeight: Math.max(Kirigami.Units.iconSizes.medium, Kirigami.Units.gridUnit * 2)
-    property int popupFooterLineCount: panelItemCount > 0
-                                       ? Math.max(1, Math.ceil(footerTextMetrics.width / Math.max(1, gridColumns * gridCellExtent)))
-                                       : 0
-    property int popupFooterHeight: panelItemCount > 0
-                                    ? Math.max(Kirigami.Units.gridUnit, footerTextMetrics.height * popupFooterLineCount)
-                                    : 0
-    property int popupChromeHeight: popupHeaderHeight + popupFooterHeight
-                                      + popupSpacing * 2 + popupPadding * 2
+    property int popupChromeHeight: popupHeaderHeight + popupSpacing + popupPadding * 2
     property int panelWidth: gridColumns * gridCellExtent + popupPadding * 2
     property int naturalPanelHeight: gridRows * gridCellExtent + popupChromeHeight
     property int maximumPanelHeight: Math.max(gridCellExtent + popupChromeHeight,
@@ -57,16 +50,13 @@ PlasmoidItem {
     property string compactLabelText: compactLabelOverride.length > 0 ? compactLabelOverride : folderTitle(baseFolderUrl)
     property string currentFolderUrl: ""
     property var pathStack: []
-    // Cache and queue use arrays of fixed-shape records rather than long-lived
-    // objects with dynamically added/removed keys. Only one local config query
-    // runs at a time, avoiding a burst of child processes in large folders.
+    // Keep mouse/context-menu selection separate from keyboard index changes.
+    property bool suppressGridSelectionSync: false
+    property var desktopLaunchRequests: []
     property var desktopEntryNameCache: []
     property var desktopNameQueue: []
-    property var desktopLaunchRequests: []
     property string activeDesktopNameCommand: ""
     property string activeDesktopNamePath: ""
-    property int activeDesktopNameGeneration: -1
-    property int desktopNameGeneration: 0
     // The native FolderModel context menu emits requestRename; the Plasmoid
     // supplies the matching inline-style dialog and calls FolderModel.rename().
     property int renameTargetRow: -1
@@ -86,12 +76,6 @@ PlasmoidItem {
         id: itemLabelMetrics
         font: Kirigami.Theme.defaultFont
         text: "Ag"
-    }
-
-    TextMetrics {
-        id: footerTextMetrics
-        font: Kirigami.Theme.smallFont
-        text: i18n("Showing %1 of %2 items", root.panelItemCount, folderCountModel.count)
     }
 
     QQC2.Action {
@@ -131,21 +115,133 @@ PlasmoidItem {
         }
     }
 
+    function normalizedLocation(urlValue) {
+        var resolved = String(folderModel.resolve(String(urlValue || "")))
+        var clean = resolved.split(/[?#]/)[0]
+        var scheme = ""
+        var authority = ""
+        var path = clean
+
+        var schemeEnd = clean.indexOf(":")
+        if (schemeEnd > 0) {
+            scheme = clean.substring(0, schemeEnd).toLowerCase()
+            var remainder = clean.substring(schemeEnd + 1)
+
+            if (remainder.indexOf("//") === 0) {
+                var authorityAndPath = remainder.substring(2)
+                var pathStart = authorityAndPath.indexOf("/")
+                if (pathStart >= 0) {
+                    authority = authorityAndPath.substring(0, pathStart).toLowerCase()
+                    path = authorityAndPath.substring(pathStart)
+                } else {
+                    authority = authorityAndPath.toLowerCase()
+                    path = "/"
+                }
+            } else {
+                path = remainder || "/"
+            }
+        }
+
+        try {
+            path = decodeURIComponent(path)
+        } catch (error) {
+            // Keep the escaped path if it contains an invalid percent sequence.
+        }
+
+        while (path.length > 1 && path.endsWith("/")) {
+            path = path.slice(0, -1)
+        }
+
+        return { scheme: scheme, authority: authority, path: path || "/" }
+    }
+
+    function isUrlInsideConfiguredFolder(urlValue) {
+        if (baseFolderUrl.length === 0 || !urlValue) {
+            return false
+        }
+
+        var rootLocation = normalizedLocation(baseFolderUrl)
+        var candidateLocation = normalizedLocation(urlValue)
+        if (rootLocation.scheme !== candidateLocation.scheme
+            || rootLocation.authority !== candidateLocation.authority) {
+            return false
+        }
+
+        if (candidateLocation.path === rootLocation.path) {
+            return true
+        }
+
+        var prefix = rootLocation.path.endsWith("/")
+                   ? rootLocation.path : rootLocation.path + "/"
+        return candidateLocation.path.indexOf(prefix) === 0
+    }
+
+    function canGoBack() {
+        if (pathStack.length === 0 || baseFolderUrl.length === 0) {
+            return false
+        }
+
+        var previousUrl = pathStack[pathStack.length - 1]
+        return isUrlInsideConfiguredFolder(folderModel.url)
+               && isUrlInsideConfiguredFolder(previousUrl)
+    }
+
     function enterFolder(row) {
-        var nextStack = pathStack.slice(0)
-        nextStack.push(folderModel.url)
-        pathStack = nextStack
+        if (row < 0 || row >= panelItemCount) {
+            return false
+        }
+
+        var previousUrl = String(folderModel.url)
         folderModel.cd(row)
+        var nextUrl = String(folderModel.url)
+
+        if (nextUrl.length === 0 || nextUrl === previousUrl) {
+            return false
+        }
+
+        // Do not let a .desktop directory link escape the configured root.
+        if (!isUrlInsideConfiguredFolder(nextUrl)) {
+            folderModel.url = previousUrl
+            return false
+        }
+
+        var nextStack = pathStack.slice(0)
+        nextStack.push(previousUrl)
+        pathStack = nextStack
+        clearFileSelection()
+        return true
     }
 
     function goBack() {
-        if (pathStack.length === 0) {
+        if (!canGoBack()) {
             return
         }
+
         var nextStack = pathStack.slice(0)
         var previousUrl = nextStack.pop()
-        pathStack = nextStack
+        if (!isUrlInsideConfiguredFolder(previousUrl)) {
+            return
+        }
+
         folderModel.url = previousUrl
+        pathStack = nextStack
+        clearFileSelection()
+    }
+
+    function openItem(row, isDirectory, fileUrl) {
+        if (row < 0 || row >= panelItemCount) {
+            return
+        }
+
+        if (isDirectory) {
+            enterFolder(row)
+            return
+        }
+
+        if (!launchDesktopEntry(fileUrl)) {
+            // Keep KDE/KIO handling for regular files and non-local URLs.
+            folderModel.run(row)
+        }
     }
 
     function openCurrentFolder() {
@@ -160,13 +256,26 @@ PlasmoidItem {
         }
     }
 
-    function openItem(row, isDirectory, fileUrl) {
-        if (isDirectory) {
-            enterFolder(row)
-        } else if (!launchDesktopEntry(fileUrl)) {
-            // Keep KDE/KIO handling for regular files and non-local URLs.
-            folderModel.run(row)
+    function clearFileSelection() {
+        if (fileGrid) {
+            suppressGridSelectionSync = true
+            fileGrid.currentIndex = -1
+            suppressGridSelectionSync = false
         }
+        folderModel.clearSelection()
+    }
+
+    function selectFile(row) {
+        if (row < 0 || row >= panelItemCount) {
+            return
+        }
+
+        folderModel.clearSelection()
+        folderModel.setSelected(row)
+        suppressGridSelectionSync = true
+        fileGrid.currentIndex = row
+        suppressGridSelectionSync = false
+        fileGrid.forceActiveFocus()
     }
 
     function localPathForUrl(fileUrl) {
@@ -206,7 +315,11 @@ PlasmoidItem {
 
         // GIO launches the selected desktop entry directly, without KIO's
         // Open/Execute confirmation dialog.
+        // The executable DataSource closes its capture pipes when this
+        // command exits. Do not pass those short-lived descriptors to the GUI
+        // application launched by GIO (Discord and Electron apps log to them).
         var command = "/usr/bin/gio launch " + shellQuote(localPath)
+                     + " </dev/null >/dev/null 2>&1"
         for (var i = 0; i < desktopLaunchRequests.length; ++i) {
             if (desktopLaunchRequests[i].command === command) {
                 return true
@@ -251,12 +364,20 @@ PlasmoidItem {
 
     function cachedDesktopEntryName(localPath) {
         for (var i = 0; i < desktopEntryNameCache.length; ++i) {
-            var entry = desktopEntryNameCache[i]
-            if (entry.path === localPath) {
-                return entry.name
+            if (desktopEntryNameCache[i].path === localPath) {
+                return desktopEntryNameCache[i].name
             }
         }
         return ""
+    }
+
+    function hasCachedDesktopEntryName(localPath) {
+        for (var i = 0; i < desktopEntryNameCache.length; ++i) {
+            if (desktopEntryNameCache[i].path === localPath) {
+                return true
+            }
+        }
+        return false
     }
 
     function startNextDesktopNameRequest() {
@@ -267,56 +388,33 @@ PlasmoidItem {
         var nextQueue = desktopNameQueue.slice(0)
         var request = nextQueue.shift()
         desktopNameQueue = nextQueue
-
         activeDesktopNameCommand = request.command
         activeDesktopNamePath = request.path
-        activeDesktopNameGeneration = request.generation
         desktopEntryReader.connectSource(request.command)
     }
 
-    function requestDesktopEntryName(fileUrl, forceRefresh) {
+    function requestDesktopEntryName(fileUrl) {
         var localPath = localPathForUrl(fileUrl)
-        if (!localPath || localPath.charAt(0) !== "/" || !/\.desktop$/i.test(localPath)) {
+        if (!localPath || localPath.charAt(0) !== "/" || !localPath.toLowerCase().endsWith(".desktop")) {
             return
         }
 
-        if (activeDesktopNamePath === localPath
-            && activeDesktopNameGeneration === desktopNameGeneration) {
+        if (hasCachedDesktopEntryName(localPath)
+            || activeDesktopNamePath === localPath) {
             return
         }
 
         for (var i = 0; i < desktopNameQueue.length; ++i) {
-            if (desktopNameQueue[i].path === localPath
-                && desktopNameQueue[i].generation === desktopNameGeneration) {
+            if (desktopNameQueue[i].path === localPath) {
                 return
             }
         }
 
-        if (!forceRefresh && cachedDesktopEntryName(localPath).length > 0) {
-            return
-        }
-
-        if (forceRefresh) {
-            var retainedCache = []
-            for (var cacheIndex = 0; cacheIndex < desktopEntryNameCache.length; ++cacheIndex) {
-                if (desktopEntryNameCache[cacheIndex].path !== localPath) {
-                    retainedCache.push(desktopEntryNameCache[cacheIndex])
-                }
-            }
-            desktopEntryNameCache = retainedCache
-        }
-
-        // kreadconfig6 reads the [Desktop Entry] group and resolves the
-        // locale-specific Name[xx_YY] variant. The quoted path is the only
-        // variable part of this fixed, read-only command.
+        // KConfig resolves Name[locale] consistently with KDE's .desktop handling.
         var command = "/usr/bin/kreadconfig6 --file " + shellQuote(localPath)
                    + " --group 'Desktop Entry' --key Name"
         var nextQueue = desktopNameQueue.slice(0)
-        nextQueue.push({
-            command: command,
-            path: localPath,
-            generation: desktopNameGeneration
-        })
+        nextQueue.push({ command: command, path: localPath })
         desktopNameQueue = nextQueue
         startNextDesktopNameRequest()
     }
@@ -328,27 +426,22 @@ PlasmoidItem {
         }
 
         var localPath = activeDesktopNamePath
-        var requestGeneration = activeDesktopNameGeneration
-
-        // A folder change invalidates queued requests. An already-running
-        // process is allowed to finish, but its stale result is never cached.
-        if (requestGeneration === desktopNameGeneration && Number(result["exit code"]) === 0) {
-            var name = String(result.stdout || "").replace(/[\r\n]+$/, "")
-            if (name.length > 0) {
-                var nextCache = []
-                for (var cacheIndex = 0; cacheIndex < desktopEntryNameCache.length; ++cacheIndex) {
-                    if (desktopEntryNameCache[cacheIndex].path !== localPath) {
-                        nextCache.push(desktopEntryNameCache[cacheIndex])
-                    }
-                }
-                nextCache.push({ path: localPath, name: name })
-                desktopEntryNameCache = nextCache
+        var name = Number(result["exit code"]) === 0
+                   ? String(result.stdout || "")
+                         .replace(String.fromCharCode(13), "")
+                         .replace(String.fromCharCode(10), "")
+                   : ""
+        var nextCache = []
+        for (var i = 0; i < desktopEntryNameCache.length; ++i) {
+            if (desktopEntryNameCache[i].path !== localPath) {
+                nextCache.push(desktopEntryNameCache[i])
             }
         }
+        nextCache.push({ path: localPath, name: name })
+        desktopEntryNameCache = nextCache
 
         activeDesktopNameCommand = ""
         activeDesktopNamePath = ""
-        activeDesktopNameGeneration = -1
         desktopEntryReader.disconnectSource(command)
         Qt.callLater(function() {
             root.startNextDesktopNameRequest()
@@ -357,11 +450,9 @@ PlasmoidItem {
 
     function itemDisplayName(fileUrl, fallbackName) {
         var localPath = localPathForUrl(fileUrl)
-        if (localPath.length > 0) {
-            var cachedName = cachedDesktopEntryName(localPath)
-            if (cachedName.length > 0) {
-                return cachedName
-            }
+        if (localPath.length > 0 && localPath.toLowerCase().endsWith(".desktop")) {
+            var name = cachedDesktopEntryName(localPath)
+            return name.length > 0 ? name : fallbackName
         }
         return fallbackName
     }
@@ -436,17 +527,11 @@ PlasmoidItem {
         openRenameDialogRequested()
     }
 
-    function clearDesktopEntryNameCache() {
-        desktopEntryNameCache = []
-        desktopNameQueue = []
-        desktopNameGeneration += 1
-    }
 
     onBaseFolderUrlChanged: {
         pathStack = []
         renameTargetRow = -1
         renameTargetUrl = null
-        clearDesktopEntryNameCache()
         currentFolderUrl = baseFolderUrl
         if (folderModel.url !== baseFolderUrl) {
             folderModel.url = baseFolderUrl
@@ -481,14 +566,13 @@ PlasmoidItem {
         parseDesktopFiles: true
         previews: false
         onUrlChanged: {
+            root.clearFileSelection()
             root.currentFolderUrl = url
-            root.clearDesktopEntryNameCache()
         }
         // FolderModel's native Rename QAction emits requestRename. Listen to
         // both the model signal and QAction::triggered: the guard in
         // scheduleRename() collapses them into one deferred dialog opening.
         onRequestRename: root.scheduleRename()
-        onItemRenamed: root.clearDesktopEntryNameCache()
     }
 
     Connections {
@@ -498,8 +582,8 @@ PlasmoidItem {
         }
     }
 
-    // Reads only the Name key from local .desktop launchers. The command is
-    // fixed; file paths are shell-quoted and never executed as programs.
+    // Read Name from local .desktop launchers. Fallback to FolderModel's display
+    // role while the query is pending or when the key is unavailable.
     Plasma5Support.DataSource {
         id: desktopEntryReader
         engine: "executable"
@@ -634,12 +718,6 @@ PlasmoidItem {
                         required property var url
                         width: compactContentsGrid.cellWidth
                         height: compactContentsGrid.cellHeight
-                        Component.onCompleted: {
-                            if (index < 4) {
-                                root.requestDesktopEntryName(url, false)
-                            }
-                        }
-
                         Rectangle {
                             anchors.fill: parent
                             anchors.margins: Kirigami.Units.smallSpacing / 4
@@ -715,10 +793,12 @@ PlasmoidItem {
         MouseArea {
             anchors.fill: parent
             z: -1
-            acceptedButtons: Qt.RightButton
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
             onPressed: mouse => {
-                folderModel.clearSelection()
-                folderModel.openContextMenu(popupView, mouse.modifiers)
+                root.clearFileSelection()
+                if (mouse.button === Qt.RightButton) {
+                    folderModel.openContextMenu(popupView, mouse.modifiers)
+                }
                 mouse.accepted = true
             }
         }
@@ -735,7 +815,7 @@ PlasmoidItem {
 
                 QQC2.ToolButton {
                     icon.name: "go-previous"
-                    enabled: root.pathStack.length > 0
+                    enabled: root.canGoBack()
                     display: QQC2.AbstractButton.IconOnly
                     padding: 0
                     Layout.minimumWidth: Kirigami.Units.iconSizes.medium
@@ -851,6 +931,41 @@ PlasmoidItem {
                 activeFocusOnTab: true
                 keyNavigationEnabled: true
                 currentIndex: -1
+                onCurrentIndexChanged: {
+                    if (root.suppressGridSelectionSync) {
+                        return
+                    }
+                    // Do not let keyboard navigation move onto rows hidden by maxItems.
+                    if (currentIndex >= root.panelItemCount && root.panelItemCount > 0) {
+                        root.suppressGridSelectionSync = true
+                        currentIndex = root.panelItemCount - 1
+                        root.suppressGridSelectionSync = false
+                        return
+                    }
+                    if (currentIndex >= 0) {
+                        folderModel.clearSelection()
+                        folderModel.setSelected(currentIndex)
+                    }
+                }
+                Keys.onEscapePressed: event => {
+                    root.clearFileSelection()
+                    event.accepted = true
+                }
+                // TapHandler also observes clicks in empty cells without taking
+                // over clicks handled by the file delegate's MouseArea.
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton
+                    onTapped: eventPoint => {
+                        var contentPoint = fileGrid.mapToItem(fileGrid.contentItem,
+                                                               eventPoint.position.x,
+                                                               eventPoint.position.y)
+                        var row = fileGrid.indexAt(contentPoint.x, contentPoint.y)
+                        if (row < 0) {
+                            root.clearFileSelection()
+                            fileGrid.forceActiveFocus()
+                        }
+                    }
+                }
                 highlight: Rectangle {
                     radius: Kirigami.Units.smallSpacing
                     color: Kirigami.Theme.highlightColor
@@ -872,7 +987,20 @@ PlasmoidItem {
                     property string itemLabel: root.itemDisplayName(url, display)
                     visible: index < root.maxItems
                     focus: GridView.isCurrentItem
-                    Component.onCompleted: root.requestDesktopEntryName(url, false)
+                    Component.onCompleted: root.requestDesktopEntryName(url)
+
+                    Connections {
+                        target: folderModel
+                        function onDataChanged(topLeft, bottomRight, roles) {
+                            if (topLeft && bottomRight
+                                && fileDelegate.index >= topLeft.row
+                                && fileDelegate.index <= bottomRight.row) {
+                                // No forced refresh: selection/data updates must not
+                                // discard a previously resolved Desktop Entry Name.
+                                root.requestDesktopEntryName(fileDelegate.url)
+                            }
+                        }
+                    }
 
                     Keys.onReturnPressed: event => {
                         root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
@@ -886,16 +1014,9 @@ PlasmoidItem {
                         root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                         event.accepted = true
                     }
-
-                    Connections {
-                        target: folderModel
-                        function onDataChanged(topLeft, bottomRight, roles) {
-                            if (topLeft && bottomRight
-                                && fileDelegate.index >= topLeft.row
-                                && fileDelegate.index <= bottomRight.row) {
-                                root.requestDesktopEntryName(fileDelegate.url, true)
-                            }
-                        }
+                    Keys.onEscapePressed: event => {
+                        root.clearFileSelection()
+                        event.accepted = true
                     }
 
                     Rectangle {
@@ -935,37 +1056,48 @@ PlasmoidItem {
                         }
                     }
 
+                    // TapHandler keeps left-click gestures separate from the
+                    // right-click context menu and from GridView's selection model.
+                    TapHandler {
+                        acceptedButtons: Qt.LeftButton
+                        onSingleTapped: (eventPoint, button) => {
+                            if (button === Qt.LeftButton) {
+                                root.selectFile(fileDelegate.index)
+                            }
+                        }
+                        onDoubleTapped: (eventPoint, button) => {
+                            if (button === Qt.LeftButton) {
+                                root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
+                            }
+                        }
+                    }
+
                     MouseArea {
                         id: itemMouse
                         anchors.fill: parent
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        acceptedButtons: Qt.RightButton
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         QQC2.ToolTip.visible: containsMouse
                         QQC2.ToolTip.text: fileDelegate.itemLabel
 
                         // Use FolderModel's native KDE/KIO file context menu.
-                        // Select the item first so the menu contains actions for
-                        // this file (or keeps an existing multi-selection when
-                        // the right-clicked item is already part of it).
+                        // Preserve an existing multi-selection when right-clicking
+                        // an item that is already selected.
                         onPressed: mouse => {
-                            fileGrid.currentIndex = fileDelegate.index
                             if (mouse.button === Qt.RightButton) {
                                 if (!folderModel.isSelected(fileDelegate.index)) {
                                     folderModel.clearSelection()
                                     folderModel.setSelected(fileDelegate.index)
                                 }
+                                root.suppressGridSelectionSync = true
+                                fileGrid.currentIndex = fileDelegate.index
+                                root.suppressGridSelectionSync = false
                                 root.renameTargetRow = fileDelegate.index
                                 root.renameTargetUrl = fileDelegate.url
                                 root.renameInitialName = root.physicalNameForUrl(fileDelegate.url, fileDelegate.display)
                                 folderModel.openContextMenu(fileDelegate, mouse.modifiers)
                                 mouse.accepted = true
-                            }
-                        }
-
-                        onClicked: mouse => {
-                            if (mouse.button === Qt.LeftButton) {
-                                root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                             }
                         }
                     }
@@ -980,17 +1112,6 @@ PlasmoidItem {
                 QQC2.ScrollBar.vertical: QQC2.ScrollBar { }
             }
 
-            QQC2.Label {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.minimumHeight: root.popupFooterHeight
-                Layout.preferredHeight: root.popupFooterHeight
-                visible: folderModel.status === Folder.FolderModel.Ready && folderCountModel.count > 0
-                opacity: 0.7
-                font: Kirigami.Theme.smallFont
-                wrapMode: Text.WordWrap
-                text: i18n("Showing %1 of %2 items", Math.min(folderCountModel.count, root.maxItems), folderCountModel.count)
-            }
         }
 
         Connections {
