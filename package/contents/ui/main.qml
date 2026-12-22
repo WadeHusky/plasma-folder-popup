@@ -116,8 +116,8 @@ PlasmoidItem {
 
     function normalizedUrlPath(url) {
         var path = String(url.path() || "/")
-        if (path.length > 1) {
-            path = path.replace(/\\/+$/, "")
+        while (path.length > 1 && path.endsWith("/")) {
+            path = path.slice(0, -1)
         }
         return path || "/"
     }
@@ -320,7 +320,7 @@ PlasmoidItem {
 
     function requestDesktopEntryName(fileUrl) {
         var localPath = localPathForUrl(fileUrl)
-        if (!localPath || localPath.charAt(0) !== "/" || !/\\.desktop$/i.test(localPath)) {
+        if (!localPath || localPath.charAt(0) !== "/" || !localPath.toLowerCase().endsWith(".desktop")) {
             return
         }
 
@@ -373,7 +373,7 @@ PlasmoidItem {
 
     function itemDisplayName(fileUrl, fallbackName) {
         var localPath = localPathForUrl(fileUrl)
-        if (localPath.length > 0 && /\\.desktop$/i.test(localPath)) {
+        if (localPath.length > 0 && localPath.toLowerCase().endsWith(".desktop")) {
             var name = cachedDesktopEntryName(localPath)
             return name.length > 0 ? name : fallbackName
         }
