@@ -7,7 +7,6 @@ import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasmoid
 import org.kde.plasma.plasma5support as Plasma5Support
 import org.kde.kirigami as Kirigami
-import org.kde.plasma.extras as PlasmaExtras
 import org.kde.private.desktopcontainment.folder as Folder
 
 PlasmoidItem {
@@ -63,6 +62,7 @@ PlasmoidItem {
     // runs at a time, avoiding a burst of child processes in large folders.
     property var desktopEntryNameCache: []
     property var desktopNameQueue: []
+    property var desktopLaunchRequests: []
     property string activeDesktopNameCommand: ""
     property string activeDesktopNamePath: ""
     property int activeDesktopNameGeneration: -1
@@ -160,12 +160,11 @@ PlasmoidItem {
         }
     }
 
-    function openItem(row, isDirectory) {
+    function openItem(row, isDirectory, fileUrl) {
         if (isDirectory) {
             enterFolder(row)
-        } else {
-            // KIO uses KDE's MIME associations and correctly handles .desktop
-            // application launchers and Type=Link web shortcuts.
+        } else if (!launchDesktopEntry(fileUrl)) {
+            // Keep KDE/KIO handling for regular files and non-local URLs.
             folderModel.run(row)
         }
     }
@@ -197,6 +196,57 @@ PlasmoidItem {
         // DataEngine's executable source receives a shell command. Quote the
         // filename as one argument even if it contains spaces or apostrophes.
         return "'" + String(value).replace(/'/g, "'\\''") + "'"
+    }
+
+    function launchDesktopEntry(fileUrl) {
+        var localPath = localPathForUrl(fileUrl)
+        if (!localPath || localPath.charAt(0) !== "/" || !/\.desktop$/i.test(localPath)) {
+            return false
+        }
+
+        // GIO launches the selected desktop entry directly, without KIO's
+        // Open/Execute confirmation dialog.
+        var command = "/usr/bin/gio launch " + shellQuote(localPath)
+        for (var i = 0; i < desktopLaunchRequests.length; ++i) {
+            if (desktopLaunchRequests[i].command === command) {
+                return true
+            }
+        }
+
+        var nextRequests = desktopLaunchRequests.slice(0)
+        nextRequests.push({ command: command, url: fileUrl })
+        desktopLaunchRequests = nextRequests
+        desktopLauncher.connectSource(command)
+        return true
+    }
+
+    function finishDesktopLaunchRequest(command, result) {
+        var requestIndex = -1
+        for (var i = 0; i < desktopLaunchRequests.length; ++i) {
+            if (desktopLaunchRequests[i].command === command) {
+                requestIndex = i
+                break
+            }
+        }
+
+        if (requestIndex < 0) {
+            desktopLauncher.disconnectSource(command)
+            return
+        }
+
+        var nextRequests = desktopLaunchRequests.slice(0)
+        var request = nextRequests.splice(requestIndex, 1)[0]
+        desktopLaunchRequests = nextRequests
+
+        if (Number(result["exit code"]) !== 0) {
+            console.warn("[FolderPopup] gio launch failed; falling back to KIO:", result.stderr || command)
+            var row = folderModel.indexForUrl(request.url)
+            if (row >= 0) {
+                folderModel.run(row)
+            }
+        }
+
+        desktopLauncher.disconnectSource(command)
     }
 
     function cachedDesktopEntryName(localPath) {
@@ -456,6 +506,16 @@ PlasmoidItem {
         connectedSources: []
         onNewData: function(sourceName, data) {
             root.finishDesktopEntryNameRequest(sourceName, data)
+        }
+    }
+
+    // Launch local .desktop entries without KIO's confirmation menu.
+    Plasma5Support.DataSource {
+        id: desktopLauncher
+        engine: "executable"
+        connectedSources: []
+        onNewData: function(sourceName, data) {
+            root.finishDesktopLaunchRequest(sourceName, data)
         }
     }
 
@@ -724,10 +784,10 @@ PlasmoidItem {
                 Layout.fillHeight: true
                 visible: folderModel.status !== Folder.FolderModel.Ready || folderCountModel.count === 0
 
-                PlasmaExtras.PlaceholderMessage {
+                Kirigami.PlaceholderMessage {
                     anchors.centerIn: parent
                     width: Math.max(0, parent.width - Kirigami.Units.largeSpacing * 2)
-                    iconName: {
+                    icon.name: {
                         if (root.baseFolderUrl.length === 0) {
                             return "folder-open"
                         }
@@ -739,6 +799,10 @@ PlasmoidItem {
                         }
                         return "folder"
                     }
+                    icon.width: root.baseFolderUrl.length === 0
+                                ? Kirigami.Units.iconSizes.large
+                                : Kirigami.Units.iconSizes.huge
+                    icon.height: icon.width
                     text: {
                         if (root.baseFolderUrl.length === 0) {
                             return i18n("Select a folder")
@@ -811,15 +875,15 @@ PlasmoidItem {
                     Component.onCompleted: root.requestDesktopEntryName(url, false)
 
                     Keys.onReturnPressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.isDir)
+                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onEnterPressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.isDir)
+                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onSpacePressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.isDir)
+                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                         event.accepted = true
                     }
 
@@ -901,7 +965,7 @@ PlasmoidItem {
 
                         onClicked: mouse => {
                             if (mouse.button === Qt.LeftButton) {
-                                root.openItem(fileDelegate.index, fileDelegate.isDir)
+                                root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                             }
                         }
                     }

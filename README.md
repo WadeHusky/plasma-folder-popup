@@ -54,7 +54,7 @@ URL=https://example.org/
 Icon=internet-web-browser
 ```
 
-Folder Popup displays the launcher's icon and name. KDE handles launching the item; the widget does not use the `Exec` value to read its label.
+Folder Popup displays the launcher's icon and name. Local `.desktop` files are passed to `gio launch` (GLib), which launches the desktop entry directly instead of showing KIO's Open/Execute confirmation menu. If GIO cannot launch an entry, the widget falls back to KDE/KIO. The widget does not parse or execute the `Exec` value itself.
 
 ## Settings
 
@@ -98,6 +98,7 @@ Then rebuild the widget package so the updated catalog is included.
 - Plasma's internal folder model: `org.kde.private.desktopcontainment.folder`.
 - `kpackagetool6` to install and remove the widget.
 - `kreadconfig6` to read localized `Name` values from `.desktop` files. If it is unavailable, the widget falls back to the filename.
+- `gio launch` (from GLib) to launch local `.desktop` entries without KIO's Open/Execute confirmation. If the command is unavailable, the widget falls back to KIO.
 - `zip` to build the package from the source repository.
 - GNU gettext (`msgfmt`) to rebuild the Russian translation catalog.
 
