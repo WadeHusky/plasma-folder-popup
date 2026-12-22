@@ -49,6 +49,7 @@ PlasmoidItem {
     property string compactLabelOverride: String(plasmoid.configuration.compactLabel || "").trim()
     property string compactLabelText: compactLabelOverride.length > 0 ? compactLabelOverride : folderTitle(baseFolderUrl)
     property string currentFolderUrl: ""
+    property var pathStack: []
     // Keep mouse/context-menu selection separate from keyboard index changes.
     property bool suppressGridSelectionSync: false
     property var desktopLaunchRequests: []
@@ -114,50 +115,83 @@ PlasmoidItem {
         }
     }
 
-    function normalizedUrlPath(url) {
-        var path = String(url.path() || "/")
+    function normalizedLocation(urlValue) {
+        var resolved = String(folderModel.resolve(String(urlValue || "")))
+        var clean = resolved.split(/[?#]/)[0]
+        var match = /^([a-z][a-z0-9+.-]*:)(?:\\/\\/([^/]*))?(.*)$/i.exec(clean)
+
+        var scheme = match ? match[1].toLowerCase() : ""
+        var authority = match && match[2] ? match[2].toLowerCase() : ""
+        var path = match ? (match[3] || "/") : clean
+
+        try {
+            path = decodeURIComponent(path)
+        } catch (error) {
+            // Keep the escaped path if it contains an invalid percent sequence.
+        }
+
         while (path.length > 1 && path.endsWith("/")) {
             path = path.slice(0, -1)
         }
-        return path || "/"
+
+        return { scheme: scheme, authority: authority, path: path || "/" }
     }
 
-    function isUrlInsideConfiguredFolder(url) {
-        if (baseFolderUrl.length === 0 || !url || !url.isValid()) {
+    function isUrlInsideConfiguredFolder(urlValue) {
+        if (baseFolderUrl.length === 0 || !urlValue) {
             return false
         }
 
-        var rootUrl = folderModel.resolve(baseFolderUrl)
-        if (!rootUrl || !rootUrl.isValid()
-            || rootUrl.scheme() !== url.scheme()
-            || rootUrl.host() !== url.host()) {
+        var rootLocation = normalizedLocation(baseFolderUrl)
+        var candidateLocation = normalizedLocation(urlValue)
+        if (rootLocation.scheme !== candidateLocation.scheme
+            || rootLocation.authority !== candidateLocation.authority) {
             return false
         }
 
-        var rootPath = normalizedUrlPath(rootUrl)
-        var candidatePath = normalizedUrlPath(url)
-        if (candidatePath === rootPath) {
+        if (candidateLocation.path === rootLocation.path) {
             return true
         }
 
-        var prefix = rootPath.endsWith("/") ? rootPath : rootPath + "/"
-        return candidatePath.indexOf(prefix) === 0
+        var prefix = rootLocation.path.endsWith("/")
+                   ? rootLocation.path : rootLocation.path + "/"
+        return candidateLocation.path.indexOf(prefix) === 0
     }
 
     function canGoBack() {
-        if (baseFolderUrl.length === 0) {
+        if (pathStack.length === 0 || baseFolderUrl.length === 0) {
             return false
         }
 
-        var rootUrl = folderModel.resolve(baseFolderUrl)
-        var currentUrl = folderModel.resolvedUrl
-        if (!rootUrl || !rootUrl.isValid()
-            || !currentUrl || !currentUrl.isValid()
-            || !isUrlInsideConfiguredFolder(currentUrl)) {
+        var previousUrl = pathStack[pathStack.length - 1]
+        return isUrlInsideConfiguredFolder(folderModel.url)
+               && isUrlInsideConfiguredFolder(previousUrl)
+    }
+
+    function enterFolder(row) {
+        if (row < 0 || row >= panelItemCount) {
             return false
         }
 
-        return normalizedUrlPath(currentUrl) !== normalizedUrlPath(rootUrl)
+        var previousUrl = String(folderModel.url)
+        folderModel.cd(row)
+        var nextUrl = String(folderModel.url)
+
+        if (nextUrl.length === 0 || nextUrl === previousUrl) {
+            return false
+        }
+
+        // Do not let a .desktop directory link escape the configured root.
+        if (!isUrlInsideConfiguredFolder(nextUrl)) {
+            folderModel.url = previousUrl
+            return false
+        }
+
+        var nextStack = pathStack.slice(0)
+        nextStack.push(previousUrl)
+        pathStack = nextStack
+        clearFileSelection()
+        return true
     }
 
     function goBack() {
@@ -165,8 +199,15 @@ PlasmoidItem {
             return
         }
 
+        var nextStack = pathStack.slice(0)
+        var previousUrl = nextStack.pop()
+        if (!isUrlInsideConfiguredFolder(previousUrl)) {
+            return
+        }
+
+        folderModel.url = previousUrl
+        pathStack = nextStack
         clearFileSelection()
-        folderModel.up()
     }
 
     function openItem(row, isDirectory, fileUrl) {
@@ -175,9 +216,7 @@ PlasmoidItem {
         }
 
         if (isDirectory) {
-            // FolderModel handles regular directories and .desktop links to folders.
-            folderModel.cd(row)
-            clearFileSelection()
+            enterFolder(row)
             return
         }
 
@@ -472,6 +511,7 @@ PlasmoidItem {
 
 
     onBaseFolderUrlChanged: {
+        pathStack = []
         renameTargetRow = -1
         renameTargetUrl = null
         currentFolderUrl = baseFolderUrl
