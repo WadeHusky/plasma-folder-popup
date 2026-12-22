@@ -139,9 +139,6 @@ msgstr "Показывать скрытые файлы"
 msgid "Show item labels"
 msgstr "Показывать подписи к элементам"
 
-msgid "Showing %1 of %2 items"
-msgstr "Показано элементов: %1 из %2"
-
 msgid "Size"
 msgstr "По размеру"
 

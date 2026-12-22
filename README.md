@@ -17,9 +17,11 @@
 ### Popup panel
 
 - A grid of files and folders with native KDE icons.
+- Single-click selection and double-click activation for files, folders, and launchers.
+- Keyboard navigation with the arrow keys; Enter and Space activate the selected item, while Escape clears selection.
 - Item names with wrapping and length limits.
 - Navigation into subfolders and back to the previous folder.
-- Opening files, applications, and web links through KDE/KIO.
+- Opening files and web links through KDE/KIO; local .desktop launchers are started directly with GIO.
 - A button to open the current folder in the file manager.
 - Automatic popup sizing: the panel fits the visible grid, uses up to four columns, and keeps a minimum width of two cells even when the folder contains only one item. The popup uses matching dynamic minimum and maximum size hints, so its window follows the calculated grid size even if Plasma has saved an older popup size.
 - The grid becomes vertically scrollable when the contents exceed the available screen height.

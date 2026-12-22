@@ -26,23 +26,16 @@ PlasmoidItem {
     property int maxItems: Math.max(1, Math.min(500, Math.round(Number(plasmoid.configuration.maxItems) || 64)))
 
     // The expanded popup sizes itself to the visible grid. Keep at least two
-    // cells horizontally so the header controls and item counter remain usable
-    // even when the folder contains only one item. Larger folders use up to
-    // four columns; empty/loading states keep a three-cell width.
+    // cells horizontally so the header controls remain usable even when the
+    // folder contains only one item. Larger folders use up to four columns;
+    // empty/loading states keep a three-cell width.
     property int panelItemCount: Math.max(0, Math.min(folderCountModel.count, maxItems))
     property int gridColumns: panelItemCount > 0 ? Math.max(2, Math.min(4, panelItemCount)) : 3
     property int gridRows: panelItemCount > 0 ? Math.ceil(panelItemCount / gridColumns) : 2
     property int popupPadding: Kirigami.Units.smallSpacing
     property int popupSpacing: Kirigami.Units.smallSpacing
     property int popupHeaderHeight: Math.max(Kirigami.Units.iconSizes.medium, Kirigami.Units.gridUnit * 2)
-    property int popupFooterLineCount: panelItemCount > 0
-                                       ? Math.max(1, Math.ceil(footerTextMetrics.width / Math.max(1, gridColumns * gridCellExtent)))
-                                       : 0
-    property int popupFooterHeight: panelItemCount > 0
-                                    ? Math.max(Kirigami.Units.gridUnit, footerTextMetrics.height * popupFooterLineCount)
-                                    : 0
-    property int popupChromeHeight: popupHeaderHeight + popupFooterHeight
-                                      + popupSpacing * 2 + popupPadding * 2
+    property int popupChromeHeight: popupHeaderHeight + popupSpacing + popupPadding * 2
     property int panelWidth: gridColumns * gridCellExtent + popupPadding * 2
     property int naturalPanelHeight: gridRows * gridCellExtent + popupChromeHeight
     property int maximumPanelHeight: Math.max(gridCellExtent + popupChromeHeight,
@@ -57,6 +50,8 @@ PlasmoidItem {
     property string compactLabelText: compactLabelOverride.length > 0 ? compactLabelOverride : folderTitle(baseFolderUrl)
     property string currentFolderUrl: ""
     property var pathStack: []
+    // Keep mouse/context-menu selection separate from keyboard index changes.
+    property bool suppressGridSelectionSync: false
     // Cache and queue use arrays of fixed-shape records rather than long-lived
     // objects with dynamically added/removed keys. Only one local config query
     // runs at a time, avoiding a burst of child processes in large folders.
@@ -86,12 +81,6 @@ PlasmoidItem {
         id: itemLabelMetrics
         font: Kirigami.Theme.defaultFont
         text: "Ag"
-    }
-
-    TextMetrics {
-        id: footerTextMetrics
-        font: Kirigami.Theme.smallFont
-        text: i18n("Showing %1 of %2 items", root.panelItemCount, folderCountModel.count)
     }
 
     QQC2.Action {
@@ -132,6 +121,7 @@ PlasmoidItem {
     }
 
     function enterFolder(row) {
+        clearFileSelection()
         var nextStack = pathStack.slice(0)
         nextStack.push(folderModel.url)
         pathStack = nextStack
@@ -142,6 +132,7 @@ PlasmoidItem {
         if (pathStack.length === 0) {
             return
         }
+        clearFileSelection()
         var nextStack = pathStack.slice(0)
         var previousUrl = nextStack.pop()
         pathStack = nextStack
@@ -158,6 +149,26 @@ PlasmoidItem {
         if (baseFolderUrl.length > 0) {
             Qt.openUrlExternally(baseFolderUrl)
         }
+    }
+
+    function clearFileSelection() {
+        suppressGridSelectionSync = true
+        fileGrid.currentIndex = -1
+        suppressGridSelectionSync = false
+        folderModel.clearSelection()
+    }
+
+    function selectFile(row) {
+        if (row < 0 || row >= panelItemCount) {
+            return
+        }
+
+        folderModel.clearSelection()
+        folderModel.setSelected(row)
+        suppressGridSelectionSync = true
+        fileGrid.currentIndex = row
+        suppressGridSelectionSync = false
+        fileGrid.forceActiveFocus()
     }
 
     function openItem(row, isDirectory, fileUrl) {
@@ -481,6 +492,7 @@ PlasmoidItem {
         parseDesktopFiles: true
         previews: false
         onUrlChanged: {
+            root.clearFileSelection()
             root.currentFolderUrl = url
             root.clearDesktopEntryNameCache()
         }
@@ -715,10 +727,12 @@ PlasmoidItem {
         MouseArea {
             anchors.fill: parent
             z: -1
-            acceptedButtons: Qt.RightButton
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
             onPressed: mouse => {
-                folderModel.clearSelection()
-                folderModel.openContextMenu(popupView, mouse.modifiers)
+                root.clearFileSelection()
+                if (mouse.button === Qt.RightButton) {
+                    folderModel.openContextMenu(popupView, mouse.modifiers)
+                }
                 mouse.accepted = true
             }
         }
@@ -851,6 +865,39 @@ PlasmoidItem {
                 activeFocusOnTab: true
                 keyNavigationEnabled: true
                 currentIndex: -1
+                onCurrentIndexChanged: {
+                    if (root.suppressGridSelectionSync) {
+                        return
+                    }
+                    // Do not let keyboard navigation move onto rows hidden by maxItems.
+                    if (currentIndex >= root.panelItemCount && root.panelItemCount > 0) {
+                        root.suppressGridSelectionSync = true
+                        currentIndex = root.panelItemCount - 1
+                        root.suppressGridSelectionSync = false
+                        return
+                    }
+                    if (currentIndex >= 0) {
+                        folderModel.clearSelection()
+                        folderModel.setSelected(currentIndex)
+                    }
+                }
+                Keys.onEscapePressed: event => {
+                    root.clearFileSelection()
+                    event.accepted = true
+                }
+                // TapHandler also observes clicks in empty cells without taking
+                // over clicks handled by the file delegate's MouseArea.
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton
+                    onTapped: eventPoint => {
+                        var row = fileGrid.indexAt(eventPoint.position.x + fileGrid.contentX,
+                                                   eventPoint.position.y + fileGrid.contentY)
+                        if (row < 0) {
+                            root.clearFileSelection()
+                            fileGrid.forceActiveFocus()
+                        }
+                    }
+                }
                 highlight: Rectangle {
                     radius: Kirigami.Units.smallSpacing
                     color: Kirigami.Theme.highlightColor
@@ -884,6 +931,10 @@ PlasmoidItem {
                     }
                     Keys.onSpacePressed: event => {
                         root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
+                        event.accepted = true
+                    }
+                    Keys.onEscapePressed: event => {
+                        root.clearFileSelection()
                         event.accepted = true
                     }
 
@@ -944,17 +995,20 @@ PlasmoidItem {
                         QQC2.ToolTip.visible: containsMouse
                         QQC2.ToolTip.text: fileDelegate.itemLabel
 
-                        // Use FolderModel's native KDE/KIO file context menu.
-                        // Select the item first so the menu contains actions for
-                        // this file (or keeps an existing multi-selection when
-                        // the right-clicked item is already part of it).
+                        // A single left-click only selects the item. A
+                        // double-click activates it; right-click keeps the
+                        // native context menu and any existing multi-selection.
                         onPressed: mouse => {
-                            fileGrid.currentIndex = fileDelegate.index
-                            if (mouse.button === Qt.RightButton) {
+                            if (mouse.button === Qt.LeftButton) {
+                                root.selectFile(fileDelegate.index)
+                            } else if (mouse.button === Qt.RightButton) {
                                 if (!folderModel.isSelected(fileDelegate.index)) {
                                     folderModel.clearSelection()
                                     folderModel.setSelected(fileDelegate.index)
                                 }
+                                root.suppressGridSelectionSync = true
+                                fileGrid.currentIndex = fileDelegate.index
+                                root.suppressGridSelectionSync = false
                                 root.renameTargetRow = fileDelegate.index
                                 root.renameTargetUrl = fileDelegate.url
                                 root.renameInitialName = root.physicalNameForUrl(fileDelegate.url, fileDelegate.display)
@@ -963,7 +1017,7 @@ PlasmoidItem {
                             }
                         }
 
-                        onClicked: mouse => {
+                        onDoubleClicked: mouse => {
                             if (mouse.button === Qt.LeftButton) {
                                 root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                             }
@@ -980,17 +1034,6 @@ PlasmoidItem {
                 QQC2.ScrollBar.vertical: QQC2.ScrollBar { }
             }
 
-            QQC2.Label {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.minimumHeight: root.popupFooterHeight
-                Layout.preferredHeight: root.popupFooterHeight
-                visible: folderModel.status === Folder.FolderModel.Ready && folderCountModel.count > 0
-                opacity: 0.7
-                font: Kirigami.Theme.smallFont
-                wrapMode: Text.WordWrap
-                text: i18n("Showing %1 of %2 items", Math.min(folderCountModel.count, root.maxItems), folderCountModel.count)
-            }
         }
 
         Connections {
