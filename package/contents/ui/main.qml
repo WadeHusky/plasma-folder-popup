@@ -120,24 +120,23 @@ PlasmoidItem {
         }
     }
 
-    function openItem(row, fileUrl) {
+    function enterFolder(row) {
+        clearFileSelection()
+        var nextStack = pathStack.slice(0)
+        // Keep QUrl intact instead of converting it to a string and back.
+        nextStack.push(folderModel.url)
+        pathStack = nextStack
+        folderModel.cd(row)
+    }
+
+    function openItem(row, isDirectory, fileUrl) {
         if (row < 0 || row >= panelItemCount) {
             return
         }
 
-        var previousUrl = String(folderModel.url)
-        var nextStack = pathStack.slice(0)
-        nextStack.push(previousUrl)
-
-        // cd() is a no-op for regular files and enters directories, including
-        // desktop links whose IsDirRole is supplied asynchronously by FolderModel.
-        folderModel.cd(row)
-        if (String(folderModel.url) !== previousUrl) {
-            pathStack = nextStack
-            return
-        }
-
-        if (!launchDesktopEntry(fileUrl)) {
+        if (isDirectory) {
+            enterFolder(row)
+        } else if (!launchDesktopEntry(fileUrl)) {
             // Keep KDE/KIO handling for regular files and non-local URLs.
             folderModel.run(row)
         }
@@ -933,15 +932,15 @@ PlasmoidItem {
                     Component.onCompleted: root.requestDesktopEntryName(url, false)
 
                     Keys.onReturnPressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onEnterPressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onSpacePressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onEscapePressed: event => {
@@ -1009,7 +1008,7 @@ PlasmoidItem {
                         }
                         onDoubleTapped: (eventPoint, button) => {
                             if (button === Qt.LeftButton) {
-                                root.openItem(fileDelegate.index, fileDelegate.url)
+                                root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
                             }
                         }
                     }
