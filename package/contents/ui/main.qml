@@ -52,16 +52,7 @@ PlasmoidItem {
     property var pathStack: []
     // Keep mouse/context-menu selection separate from keyboard index changes.
     property bool suppressGridSelectionSync: false
-    // Cache and queue use arrays of fixed-shape records rather than long-lived
-    // objects with dynamically added/removed keys. Only one local config query
-    // runs at a time, avoiding a burst of child processes in large folders.
-    property var desktopEntryNameCache: []
-    property var desktopNameQueue: []
     property var desktopLaunchRequests: []
-    property string activeDesktopNameCommand: ""
-    property string activeDesktopNamePath: ""
-    property int activeDesktopNameGeneration: -1
-    property int desktopNameGeneration: 0
     // The native FolderModel context menu emits requestRename; the Plasmoid
     // supplies the matching inline-style dialog and calls FolderModel.rename().
     property int renameTargetRow: -1
@@ -121,22 +112,38 @@ PlasmoidItem {
     }
 
     function enterFolder(row) {
-        clearFileSelection()
-        var nextStack = pathStack.slice(0)
-        // Keep QUrl intact instead of converting it to a string and back.
-        nextStack.push(folderModel.url)
-        pathStack = nextStack
+        if (row < 0 || row >= panelItemCount) {
+            return false
+        }
+
+        // FolderModel::cd() checks IsDirRole itself and updates its URL only
+        // when this row resolves to a directory.
+        var previousUrl = String(folderModel.url || "")
         folderModel.cd(row)
+        var nextUrl = String(folderModel.url || "")
+
+        if (nextUrl.length === 0 || nextUrl === previousUrl) {
+            return false
+        }
+
+        var nextStack = pathStack.slice(0)
+        nextStack.push(previousUrl)
+        pathStack = nextStack
+        clearFileSelection()
+        return true
     }
 
-    function openItem(row, isDirectory, fileUrl) {
+    function openItem(row, fileUrl) {
         if (row < 0 || row >= panelItemCount) {
             return
         }
 
-        if (isDirectory) {
-            enterFolder(row)
-        } else if (!launchDesktopEntry(fileUrl)) {
+        // For regular files cd() is a no-op; for folders it changes the URL.
+        if (enterFolder(row)) {
+            return
+        }
+
+        if (!launchDesktopEntry(fileUrl)) {
             // Keep KDE/KIO handling for regular files and non-local URLs.
             folderModel.run(row)
         }
@@ -271,120 +278,6 @@ PlasmoidItem {
         desktopLauncher.disconnectSource(command)
     }
 
-    function startNextDesktopNameRequest() {
-        if (activeDesktopNameCommand.length > 0 || desktopNameQueue.length === 0) {
-            return
-        }
-
-        var nextQueue = desktopNameQueue.slice(0)
-        var request = nextQueue.shift()
-        desktopNameQueue = nextQueue
-
-        activeDesktopNameCommand = request.command
-        activeDesktopNamePath = request.path
-        activeDesktopNameGeneration = request.generation
-        desktopEntryReader.connectSource(request.command)
-    }
-
-    function hasCachedDesktopEntryName(localPath) {
-        for (var i = 0; i < desktopEntryNameCache.length; ++i) {
-            if (desktopEntryNameCache[i].path === localPath) {
-                return true
-            }
-        }
-        return false
-    }
-
-    function requestDesktopEntryName(fileUrl) {
-        var localPath = localPathForUrl(fileUrl)
-        if (!localPath || localPath.charAt(0) !== "/" || !/\.desktop$/i.test(localPath)) {
-            return
-        }
-
-        if (activeDesktopNamePath === localPath
-            && activeDesktopNameGeneration === desktopNameGeneration) {
-            return
-        }
-
-        for (var i = 0; i < desktopNameQueue.length; ++i) {
-            if (desktopNameQueue[i].path === localPath
-                && desktopNameQueue[i].generation === desktopNameGeneration) {
-                return
-            }
-        }
-
-        if (hasCachedDesktopEntryName(localPath)) {
-            return
-        }
-
-        // kreadconfig6 reads the [Desktop Entry] group and resolves the
-        // locale-specific Name[xx_YY] variant. The quoted path is the only
-        // variable part of this fixed, read-only command.
-        var command = "/usr/bin/kreadconfig6 --file " + shellQuote(localPath)
-                   + " --group 'Desktop Entry' --key Name"
-        var nextQueue = desktopNameQueue.slice(0)
-        nextQueue.push({
-            command: command,
-            path: localPath,
-            generation: desktopNameGeneration
-        })
-        desktopNameQueue = nextQueue
-        startNextDesktopNameRequest()
-    }
-
-    function finishDesktopEntryNameRequest(command, result) {
-        if (command !== activeDesktopNameCommand) {
-            desktopEntryReader.disconnectSource(command)
-            return
-        }
-
-        var localPath = activeDesktopNamePath
-        var requestGeneration = activeDesktopNameGeneration
-
-        // A folder change invalidates queued requests. An already-running
-        // process is allowed to finish, but its stale result is never cached.
-        // Cache an empty name on failure too: itemDisplayName() can then use
-        // the filename fallback instead of keeping the item blank forever.
-        if (requestGeneration === desktopNameGeneration) {
-            var name = Number(result["exit code"]) === 0
-                       ? String(result.stdout || "").replace(/[\r\n]+$/, "")
-                       : ""
-            var nextCache = []
-            for (var cacheIndex = 0; cacheIndex < desktopEntryNameCache.length; ++cacheIndex) {
-                if (desktopEntryNameCache[cacheIndex].path !== localPath) {
-                    nextCache.push(desktopEntryNameCache[cacheIndex])
-                }
-            }
-            nextCache.push({ path: localPath, name: name })
-            desktopEntryNameCache = nextCache
-        }
-
-        activeDesktopNameCommand = ""
-        activeDesktopNamePath = ""
-        activeDesktopNameGeneration = -1
-        desktopEntryReader.disconnectSource(command)
-        Qt.callLater(function() {
-            root.startNextDesktopNameRequest()
-        })
-    }
-
-    function itemDisplayName(fileUrl, fallbackName) {
-        var localPath = localPathForUrl(fileUrl)
-        if (localPath.length > 0 && /\.desktop$/i.test(localPath)) {
-            for (var i = 0; i < desktopEntryNameCache.length; ++i) {
-                var entry = desktopEntryNameCache[i]
-                if (entry.path === localPath) {
-                    return entry.name.length > 0 ? entry.name : fallbackName
-                }
-            }
-
-            // Do not briefly expose "discord.desktop" (or a similar filename)
-            // while its human-readable [Desktop Entry] Name is being read.
-            return ""
-        }
-        return fallbackName
-    }
-
     function physicalNameForUrl(fileUrl, fallbackName) {
         var localPath = localPathForUrl(fileUrl)
         if (localPath.length > 0) {
@@ -455,17 +348,11 @@ PlasmoidItem {
         openRenameDialogRequested()
     }
 
-    function clearDesktopEntryNameCache() {
-        desktopEntryNameCache = []
-        desktopNameQueue = []
-        desktopNameGeneration += 1
-    }
 
     onBaseFolderUrlChanged: {
         pathStack = []
         renameTargetRow = -1
         renameTargetUrl = null
-        clearDesktopEntryNameCache()
         currentFolderUrl = baseFolderUrl
         if (folderModel.url !== baseFolderUrl) {
             folderModel.url = baseFolderUrl
@@ -502,30 +389,17 @@ PlasmoidItem {
         onUrlChanged: {
             root.clearFileSelection()
             root.currentFolderUrl = url
-            root.clearDesktopEntryNameCache()
         }
         // FolderModel's native Rename QAction emits requestRename. Listen to
         // both the model signal and QAction::triggered: the guard in
         // scheduleRename() collapses them into one deferred dialog opening.
         onRequestRename: root.scheduleRename()
-        onItemRenamed: root.clearDesktopEntryNameCache()
     }
 
     Connections {
         target: folderModel.action("rename")
         function onTriggered() {
             root.scheduleRename()
-        }
-    }
-
-    // Reads only the Name key from local .desktop launchers. The command is
-    // fixed; file paths are shell-quoted and never executed as programs.
-    Plasma5Support.DataSource {
-        id: desktopEntryReader
-        engine: "executable"
-        connectedSources: []
-        onNewData: function(sourceName, data) {
-            root.finishDesktopEntryNameRequest(sourceName, data)
         }
     }
 
@@ -654,12 +528,6 @@ PlasmoidItem {
                         required property var url
                         width: compactContentsGrid.cellWidth
                         height: compactContentsGrid.cellHeight
-                        Component.onCompleted: {
-                            if (index < 4) {
-                                root.requestDesktopEntryName(url, false)
-                            }
-                        }
-
                         Rectangle {
                             anchors.fill: parent
                             anchors.margins: Kirigami.Units.smallSpacing / 4
@@ -926,37 +794,25 @@ PlasmoidItem {
                     required property string displayWrapped
                     required property string type
                     required property var url
-                    property string itemLabel: root.itemDisplayName(url, display)
+                    property string itemLabel: display
                     visible: index < root.maxItems
                     focus: GridView.isCurrentItem
-                    Component.onCompleted: root.requestDesktopEntryName(url, false)
 
                     Keys.onReturnPressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onEnterPressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onSpacePressed: event => {
-                        root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
+                        root.openItem(fileDelegate.index, fileDelegate.url)
                         event.accepted = true
                     }
                     Keys.onEscapePressed: event => {
                         root.clearFileSelection()
                         event.accepted = true
-                    }
-
-                    Connections {
-                        target: folderModel
-                        function onDataChanged(topLeft, bottomRight, roles) {
-                            if (topLeft && bottomRight
-                                && fileDelegate.index >= topLeft.row
-                                && fileDelegate.index <= bottomRight.row) {
-                                root.requestDesktopEntryName(fileDelegate.url)
-                            }
-                        }
                     }
 
                     Rectangle {
@@ -996,31 +852,26 @@ PlasmoidItem {
                         }
                     }
 
-                    // TapHandler observes left clicks without taking the
-                    // exclusive mouse grab from GridView. A normal click selects;
-                    // a second click activates the row using Qt's native timing.
-                    TapHandler {
-                        acceptedButtons: Qt.LeftButton
-                        onSingleTapped: (eventPoint, button) => {
-                            if (button === Qt.LeftButton) {
-                                root.selectFile(fileDelegate.index)
-                            }
-                        }
-                        onDoubleTapped: (eventPoint, button) => {
-                            if (button === Qt.LeftButton) {
-                                root.openItem(fileDelegate.index, fileDelegate.isDir, fileDelegate.url)
-                            }
-                        }
-                    }
-
                     MouseArea {
                         id: itemMouse
                         anchors.fill: parent
-                        acceptedButtons: Qt.RightButton
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         QQC2.ToolTip.visible: containsMouse
                         QQC2.ToolTip.text: fileDelegate.itemLabel
+
+                        onClicked: mouse => {
+                            if (mouse.button === Qt.LeftButton) {
+                                root.selectFile(fileDelegate.index)
+                            }
+                        }
+
+                        onDoubleClicked: mouse => {
+                            if (mouse.button === Qt.LeftButton) {
+                                root.openItem(fileDelegate.index, fileDelegate.url)
+                            }
+                        }
 
                         // Use FolderModel's native KDE/KIO file context menu.
                         // Preserve an existing multi-selection when right-clicking
